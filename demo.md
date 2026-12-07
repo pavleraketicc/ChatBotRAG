@@ -12,7 +12,7 @@ python -m streamlit run app.py
 
 2. In UI:
    - **Build Index**
-   - Provider: `Auto` (or `OpenAI only`)
+   - Provider: `Extractive only` to inspect passages without an API key; `Auto` or `OpenAI only` to evaluate generated answers.
    - Top-K: `6` to `8`
    - Min relevance score: `0.10` to `0.15`
 

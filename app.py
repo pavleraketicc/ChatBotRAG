@@ -16,9 +16,10 @@ from langchain_openai import ChatOpenAI
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 
+load_dotenv()
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
-CHROMA_DIR = BASE_DIR / "chroma_db"
+DATA_DIR = Path(os.getenv("DATA_DIR", BASE_DIR / "data"))
+CHROMA_DIR = Path(os.getenv("CHROMA_DIR", BASE_DIR / "chroma_db"))
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "intfloat/multilingual-e5-large")
 
 
@@ -125,6 +126,11 @@ class InsuranceRAG:
             return False
 
     def build_index(self, pdf_paths: list[Path]) -> int:
+        store = self.get_vectorstore()
+        if store.get(limit=1, include=[])["ids"]:
+            raise RuntimeError(
+                "Index already exists. Choose a new CHROMA_DIR to index a different corpus."
+            )
         docs = []
         for pdf_path in pdf_paths:
             loader = PyPDFLoader(str(pdf_path))
@@ -141,13 +147,7 @@ class InsuranceRAG:
         if not chunks:
             raise RuntimeError("No chunks extracted from PDFs.")
 
-        self.get_vectorstore().delete_collection()
-        self.vectorstore = Chroma.from_documents(
-            documents=chunks,
-            embedding=self.get_embeddings(),
-            collection_name="insurance_docs",
-            persist_directory=str(CHROMA_DIR),
-        )
+        store.add_documents(chunks)
         return len(chunks)
 
     @staticmethod
@@ -172,7 +172,8 @@ class InsuranceRAG:
         if not raw:
             return []
 
-        raw_scores = [float(score) for _, score in raw]
+        # Chroma returns distances: smaller means a closer match.
+        raw_scores = [-float(distance) for _, distance in raw]
         dense_n = min_max(raw_scores)
 
         overlap_scores = [lexical_overlap(q, doc.page_content) for doc, _ in raw]
@@ -305,7 +306,6 @@ def get_engine() -> tuple[InsuranceRAG | None, str | None]:
 
 
 def main() -> None:
-    load_dotenv()
     st.set_page_config(page_title="Insurance ChatBot", layout="wide")
     st.title("Insurance ChatBot")
 
@@ -339,12 +339,20 @@ def main() -> None:
             ProviderMode,
             st.radio(
                 "Provider",
-                options=["Auto", "OpenAI only","Extractive only"],
+                options=["Auto", "OpenAI only", "Ollama only", "Extractive only"],
                 index=0,
             ),
         )
 
         col1, col2 = st.columns(2)
+        with col1:
+            if st.button("Build Index", disabled=engine is None or not pdfs) and engine:
+                try:
+                    count = engine.build_index(pdfs)
+                except Exception as exc:
+                    st.error(f"Could not build the index: {exc}")
+                else:
+                    st.success(f"Indexed {count} chunks.")
         with col2:
             if st.button("Reload Engine"):
                 get_engine.clear()
@@ -355,8 +363,8 @@ def main() -> None:
             f"OPENAI_MODEL={OPENAI_MODEL} | OPENAI_BASE_URL={OPENAI_BASE_URL or 'default'} | OLLAMA_MODEL={OLLAMA_MODEL}"
         )
 
-    if st.session_state.get("engine_error"):
-        st.error(f"Engine init error: {st.session_state['engine_error']}")
+    if engine_error:
+        st.error(f"Engine init error: {engine_error}")
 
     for msg in st.session_state["messages"]:
         with st.chat_message(msg["role"]):
